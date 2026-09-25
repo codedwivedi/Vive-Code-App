@@ -1,0 +1,8 @@
+{
+  "name": "PeppyForm - Form Builder & Visual Charts",
+  "description": "Create custom forms in seconds and visualize responses with clear, interactive charts and graphs—super simple with zero technical jargon.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

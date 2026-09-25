@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isValidForm(data) {
+      return data.keys().hasAll(['id', 'title', 'description', 'fields']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.title is string && data.title.size() <= 200 &&
+        data.description is string && data.description.size() <= 5000 &&
+        data.fields is list && data.fields.size() <= 100 &&
+        (!('chatNotificationRules' in data) || (data.chatNotificationRules is list && data.chatNotificationRules.size() <= 20));
+    }
+
+    function isValidResponse(data) {
+      return data.keys().hasAll(['id', 'formId', 'submittedAt', 'answers']) &&
+        data.id is string && data.id.size() <= 128 &&
+        data.formId is string && data.formId.size() <= 128 &&
+        data.submittedAt is string && data.submittedAt.size() <= 50 &&
+        data.answers is map;
+    }
+
+    match /forms/{formId} {
+      allow read: if true;
+      allow create: if isValidId(formId) && isValidForm(incoming());
+      allow update: if isValidId(formId) && isValidForm(incoming());
+      allow delete: if isValidId(formId);
+    }
+
+    match /responses/{responseId} {
+      allow read: if true;
+      allow create: if isValidId(responseId) && isValidResponse(incoming());
+      allow update: if isValidId(responseId);
+      allow delete: if isValidId(responseId);
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isValidId(settingId);
+    }
+  }
+}

@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "Form": {
+      "title": "Form",
+      "description": "Form definition containing fields, configuration, and layout metadata",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "fields": {
+          "type": "array"
+        },
+        "chatNotificationRules": {
+          "type": "array"
+        },
+        "headerGradient": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "themeColor": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 50
+        }
+      },
+      "required": ["id", "title", "description", "fields"]
+    },
+    "Response": {
+      "title": "Response",
+      "description": "Form response submitted by users",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "formId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "submittedAt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "answers": {
+          "type": "object"
+        },
+        "syncedToSheet": {
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "formId", "submittedAt", "answers"]
+    },
+    "Setting": {
+      "title": "Setting",
+      "description": "App settings including permanently linked Google Sheet configuration",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "spreadsheetName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "spreadsheetUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "linkedBy": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "linkedAt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "sharedAccessToken": {
+          "type": "string"
+        },
+        "tokenExpiresAt": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/forms/{formId}": {
+      "schema": "Form",
+      "description": "Shared dynamic form definitions"
+    },
+    "/responses/{responseId}": {
+      "schema": "Response",
+      "description": "Submissions and responses for all forms"
+    },
+    "/settings/{settingId}": {
+      "schema": "Setting",
+      "description": "Global application configurations and linked Google Sheet details"
+    }
+  }
+}
