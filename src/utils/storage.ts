@@ -1,8 +1,10 @@
-import { FormDefinition, FormResponse } from '../types';
+import { FormDefinition, FormResponse, PersonDailyReportSchedule } from '../types';
+import { getDefaultPersonSchedules } from '../services/dailyReportService';
 
 const STORAGE_KEY_FORMS = 'peppyform_forms_v6';
 const STORAGE_KEY_RESPONSES = 'peppyform_responses_v6';
 const STORAGE_KEY_ACTIVE_ID = 'peppyform_active_form_id_v6';
+const STORAGE_KEY_DAILY_SCHEDULES = 'peppyform_daily_schedules_v6';
 const WIPE_ONCE_KEY = 'peppyform_scratch_wiped_v6';
 
 // One-time execution to immediately remove all saved data upon update and start from scratch
@@ -95,6 +97,55 @@ export function saveStoredActiveFormId(id: string): void {
     localStorage.setItem(STORAGE_KEY_ACTIVE_ID, id);
   } catch (e) {
     console.error('Failed to save active form id', e);
+  }
+}
+
+export function getStoredDailySchedules(): PersonDailyReportSchedule[] {
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_DAILY_SCHEDULES) : null;
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load daily schedules from storage', e);
+  }
+  return getDefaultPersonSchedules();
+}
+
+export function saveStoredDailySchedules(schedules: PersonDailyReportSchedule[]): void {
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY_DAILY_SCHEDULES, JSON.stringify(schedules));
+    }
+  } catch (e) {
+    console.error('Failed to save daily schedules to storage', e);
+  }
+}
+
+const STORAGE_KEY_DAILY_AUTO_DISPATCH = 'peppyform_daily_auto_dispatch_v6';
+
+export function getStoredDailyAutoDispatch(): boolean {
+  try {
+    const raw = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_DAILY_AUTO_DISPATCH) : null;
+    if (raw !== null) {
+      return raw === 'true';
+    }
+  } catch (e) {
+    console.error('Failed to load daily auto dispatch setting', e);
+  }
+  return false; // Default to false (manual only) so no background webhooks are sent without explicit user opt-in
+}
+
+export function saveStoredDailyAutoDispatch(enabled: boolean): void {
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY_DAILY_AUTO_DISPATCH, enabled ? 'true' : 'false');
+    }
+  } catch (e) {
+    console.error('Failed to save daily auto dispatch setting', e);
   }
 }
 

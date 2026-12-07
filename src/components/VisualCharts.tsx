@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { FormDefinition, FormResponse, FormField } from '../types';
 import { BarChart } from './charts/BarChart';
 import { DonutChart } from './charts/DonutChart';
@@ -41,15 +41,22 @@ import {
   Flame,
   Grid3X3,
   Sparkles,
+  Merge,
+  MessageSquare,
 } from 'lucide-react';
 import { exportResponsesToCSV } from '../utils/storage';
 import { PasswordPromptModal } from './PasswordPromptModal';
 import { DateRangePicker, DateRangePreset, formatDisplayDate } from './DateRangePicker';
+import { MergeDataFieldsModal } from './MergeDataFieldsModal';
+import { getAggregatedChartData, getCombinedFieldsChartData } from '../utils/chartDataMerge';
+import { MergedFieldGroup, FieldOptionMergeRule } from '../types';
 
 interface VisualChartsProps {
   form: FormDefinition;
   responses: FormResponse[];
   onGoToFill: () => void;
+  onUpdateForm?: (updatedForm: FormDefinition) => void;
+  onOpenChatAlerts?: () => void;
 }
 
 type ChartViewType = 'bar' | 'donut' | 'table' | 'bubbles' | 'radar' | 'gauge' | 'funnel';
@@ -119,14 +126,73 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
   form,
   responses,
   onGoToFill,
+  onUpdateForm,
+  onOpenChatAlerts,
 }) => {
   // Chart view preference per choice question
   const [chartPreferences, setChartPreferences] = useState<Record<string, ChartViewType>>({});
   const [copiedSummary, setCopiedSummary] = useState(false);
 
-  // Hide visual charts state (global toggle + per-question collapse)
-  const [hideAllCharts, setHideAllCharts] = useState(false);
-  const [hiddenQuestionIds, setHiddenQuestionIds] = useState<Record<string, boolean>>({});
+  // Persistent Hide visual charts state (global toggle + per-question collapse)
+  const getInitialHiddenIds = (): Record<string, boolean> => {
+    const map: Record<string, boolean> = {};
+    if (form.hiddenChartQuestionIds && Array.isArray(form.hiddenChartQuestionIds) && form.hiddenChartQuestionIds.length > 0) {
+      form.hiddenChartQuestionIds.forEach((id) => {
+        map[id] = true;
+      });
+      return map;
+    }
+    try {
+      const local = localStorage.getItem(`peppy_hidden_charts_${form.id}`);
+      if (local) {
+        const parsed = JSON.parse(local);
+        if (Array.isArray(parsed)) {
+          parsed.forEach((id) => {
+            map[id] = true;
+          });
+        }
+      }
+    } catch {}
+    return map;
+  };
+
+  const getInitialHideAll = (): boolean => {
+    if (form.hideAllVisualCharts !== undefined && form.hideAllVisualCharts !== null) {
+      return Boolean(form.hideAllVisualCharts);
+    }
+    try {
+      const local = localStorage.getItem(`peppy_hide_all_charts_${form.id}`);
+      if (local !== null) return local === 'true';
+    } catch {}
+    return false;
+  };
+
+  const [hideAllCharts, setHideAllCharts] = useState<boolean>(getInitialHideAll);
+  const [hiddenQuestionIds, setHiddenQuestionIds] = useState<Record<string, boolean>>(getInitialHiddenIds);
+
+  // Keep state synchronized with form definition and storage
+  useEffect(() => {
+    setHideAllCharts(getInitialHideAll());
+    setHiddenQuestionIds(getInitialHiddenIds());
+  }, [form.id, form.hideAllVisualCharts, form.hiddenChartQuestionIds]);
+
+  // Helper to persist hidden charts so they STAY hidden permanently until manually unhidden
+  const persistHiddenState = (newHiddenMap: Record<string, boolean>, newHideAll: boolean) => {
+    const hiddenIdsList = Object.keys(newHiddenMap).filter((id) => newHiddenMap[id]);
+    try {
+      localStorage.setItem(`peppy_hidden_charts_${form.id}`, JSON.stringify(hiddenIdsList));
+      localStorage.setItem(`peppy_hide_all_charts_${form.id}`, String(newHideAll));
+    } catch {}
+
+    if (onUpdateForm) {
+      onUpdateForm({
+        ...form,
+        hiddenChartQuestionIds: hiddenIdsList,
+        hideAllVisualCharts: newHideAll,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  };
 
   // Visibility lock modal state (Password: Peppy)
   const [showVisibilityLockModal, setShowVisibilityLockModal] = useState(false);
@@ -138,10 +204,89 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
   };
 
   const toggleHideQuestion = (id: string) => {
-    setHiddenQuestionIds((prev) => ({
-      ...prev,
-      [id]: !prev[id],
-    }));
+    const next = {
+      ...hiddenQuestionIds,
+      [id]: !hiddenQuestionIds[id],
+    };
+    setHiddenQuestionIds(next);
+    persistHiddenState(next, hideAllCharts);
+  };
+
+  const handleToggleHideAll = () => {
+    const next = !hideAllCharts;
+    setHideAllCharts(next);
+    persistHiddenState(hiddenQuestionIds, next);
+  };
+
+  const handleUnhideAll = () => {
+    setHideAllCharts(false);
+    setHiddenQuestionIds({});
+    persistHiddenState({}, false);
+  };
+
+  // Visual Charts Merged Data Fields & Option Merges (Only in Visual Charts)
+  const getInitialMergedGroups = (): MergedFieldGroup[] => {
+    if (form.mergedFieldGroups && Array.isArray(form.mergedFieldGroups)) {
+      return form.mergedFieldGroups;
+    }
+    try {
+      const local = localStorage.getItem(`peppy_merged_chart_fields_${form.id}`);
+      if (local) {
+        const parsed = JSON.parse(local);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  };
+
+  const getInitialOptionMerges = (): FieldOptionMergeRule[] => {
+    if (form.fieldOptionMerges && Array.isArray(form.fieldOptionMerges)) {
+      return form.fieldOptionMerges;
+    }
+    try {
+      const local = localStorage.getItem(`peppy_field_option_merges_${form.id}`);
+      if (local) {
+        const parsed = JSON.parse(local);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return [];
+  };
+
+  const [mergedFieldGroups, setMergedFieldGroups] = useState<MergedFieldGroup[]>(getInitialMergedGroups);
+  const [fieldOptionMerges, setFieldOptionMerges] = useState<FieldOptionMergeRule[]>(getInitialOptionMerges);
+  const [showMergeModal, setShowMergeModal] = useState(false);
+  const [mergeModalInitialFieldId, setMergeModalInitialFieldId] = useState<string | null>(null);
+
+  // Sync merges with form definition
+  useEffect(() => {
+    if (form.mergedFieldGroups) {
+      setMergedFieldGroups(form.mergedFieldGroups);
+    }
+    if (form.fieldOptionMerges) {
+      setFieldOptionMerges(form.fieldOptionMerges);
+    }
+  }, [form.id, form.mergedFieldGroups, form.fieldOptionMerges]);
+
+  const handleUpdateMerges = (
+    nextGroups: MergedFieldGroup[],
+    nextOptionMerges: FieldOptionMergeRule[]
+  ) => {
+    setMergedFieldGroups(nextGroups);
+    setFieldOptionMerges(nextOptionMerges);
+    try {
+      localStorage.setItem(`peppy_merged_chart_fields_${form.id}`, JSON.stringify(nextGroups));
+      localStorage.setItem(`peppy_field_option_merges_${form.id}`, JSON.stringify(nextOptionMerges));
+    } catch {}
+
+    if (onUpdateForm) {
+      onUpdateForm({
+        ...form,
+        mergedFieldGroups: nextGroups,
+        fieldOptionMerges: nextOptionMerges,
+        updatedAt: new Date().toISOString(),
+      });
+    }
   };
 
   // Perspective & Filtering
@@ -441,7 +586,7 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
           {/* Toggle Hide/Show All Charts (Password Protected) */}
           <button
             type="button"
-            onClick={() => requestVisibilityChange(() => setHideAllCharts(!hideAllCharts))}
+            onClick={() => requestVisibilityChange(handleToggleHideAll)}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-all cursor-pointer border ${
               hideAllCharts
                 ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100 shadow-2xs'
@@ -480,6 +625,40 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Admin Hidden Charts Banner (Persists until admin unhides) */}
+      {(hideAllCharts || Object.values(hiddenQuestionIds).some(Boolean)) && (
+        <div className="bg-amber-50/90 border border-amber-200/90 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-amber-200/70 text-amber-900 flex items-center justify-center font-bold text-sm shrink-0">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                <span>Visual Charts Hidden by Admin</span>
+                <span className="text-[10px] bg-amber-200 text-amber-900 font-extrabold px-1.5 py-0.2 rounded-full">
+                  Locked Hidden
+                </span>
+              </div>
+              <p className="text-[11px] text-amber-800">
+                {hideAllCharts
+                  ? 'All visual charts are hidden by admin. They will remain hidden across sessions until manually unhidden.'
+                  : `${Object.values(hiddenQuestionIds).filter(Boolean).length} visual chart(s) hidden by admin. They will stay hidden until manually unhidden.`}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => requestVisibilityChange(handleUnhideAll)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer self-start sm:self-auto shrink-0"
+            title="Unhide all charts (Password Protected)"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Unhide All Charts</span>
+          </button>
+        </div>
+      )}
 
       {/* Filter Control Dashboard (Perspective + Date Range + Value Range) */}
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
@@ -853,8 +1032,8 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
       ) : (
         /* Per Question Chart Cards */
         <div className="space-y-6">
-          {/* Section Header with Hide All Charts / Show All Charts Option */}
-          <div className="flex items-center justify-between gap-3 pt-1">
+          {/* Section Header with Hide All Charts / Show All Charts Option and Merge Data Fields */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
             <div className="flex items-center gap-2">
               <BarChart3 className="w-4 h-4 text-indigo-600" />
               <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
@@ -862,29 +1041,67 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
               </h3>
             </div>
 
-            <button
-              type="button"
-              onClick={() => requestVisibilityChange(() => setHideAllCharts(!hideAllCharts))}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                hideAllCharts
-                  ? 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-              title="Toggle all charts visibility (Password Protected)"
-            >
-              <Lock className="w-3 h-3 text-slate-400" />
-              {hideAllCharts ? (
-                <>
-                  <Eye className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Show All Charts</span>
-                </>
-              ) : (
-                <>
-                  <EyeOff className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Hide All Charts</span>
-                </>
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Webhooks & Alerts Button */}
+              {onOpenChatAlerts && (
+                <button
+                  type="button"
+                  onClick={onOpenChatAlerts}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-2xs transition-all cursor-pointer"
+                  title="Configure and save Google Chat Webhook URLs and Instant Alerts"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Webhooks &amp; Alerts</span>
+                  {form.chatNotificationRules &&
+                    form.chatNotificationRules.filter((r) => r.enabled).length > 0 && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    )}
+                </button>
               )}
-            </button>
+
+              {/* Merge Data Fields Button (Visual Charts Only) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setMergeModalInitialFieldId(null);
+                  setShowMergeModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 shadow-2xs transition-all cursor-pointer"
+                title="Combine 2+ fields or merge options into a single field (Visual Charts Only)"
+              >
+                <Merge className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Merge Data Fields</span>
+                {(mergedFieldGroups.length > 0 || fieldOptionMerges.length > 0) && (
+                  <span className="px-1.5 py-0.2 bg-indigo-600 text-white rounded-full text-[10px] font-bold">
+                    {mergedFieldGroups.length + fieldOptionMerges.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => requestVisibilityChange(() => setHideAllCharts(!hideAllCharts))}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  hideAllCharts
+                    ? 'bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+                title="Toggle all charts visibility (Password Protected)"
+              >
+                <Lock className="w-3 h-3 text-slate-400" />
+                {hideAllCharts ? (
+                  <>
+                    <Eye className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Show All Charts</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Hide All Charts</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Banner shown when all visual charts are hidden */}
@@ -905,7 +1122,12 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => requestVisibilityChange(() => setHideAllCharts(false))}
+                onClick={() =>
+                  requestVisibilityChange(() => {
+                    setHideAllCharts(false);
+                    persistHiddenState(hiddenQuestionIds, false);
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors cursor-pointer self-start sm:self-auto shrink-0"
               >
                 <Lock className="w-3.5 h-3.5 text-amber-400" />
@@ -915,7 +1137,236 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
             </div>
           )}
 
-          {form.fields.map((field, qIndex) => {
+          {/* Combined Merged Field Groups (Visual Charts Only) */}
+          {mergedFieldGroups.map((group) => {
+            const isGroupHidden = hideAllCharts || !!hiddenQuestionIds[group.id];
+            const combinedData = getCombinedFieldsChartData(
+              group,
+              form,
+              filteredResponses,
+              fieldOptionMerges
+            );
+            const currentView = chartPreferences[group.id] || group.preferredChartType || 'bar';
+
+            return (
+              <div
+                key={group.id}
+                className="bg-white rounded-2xl border-2 border-indigo-200/90 shadow-xs overflow-hidden p-6 transition-all hover:border-indigo-300"
+              >
+                {/* Header */}
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-indigo-100">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs text-slate-500 mb-1 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold flex items-center gap-1">
+                        <Merge className="w-3 h-3 text-indigo-600" />
+                        Merged Field Group
+                      </span>
+                      <span>·</span>
+                      <span className="font-semibold text-slate-700">
+                        {group.sourceFieldIds.length} Questions Combined into One
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {combinedData.totalSelections} total responses pooled
+                      </span>
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <span>{group.title}</span>
+                    </h3>
+                    {group.description && (
+                      <p className="text-xs text-slate-500 mt-0.5">{group.description}</p>
+                    )}
+                    <div className="flex items-center gap-1.5 flex-wrap mt-1.5 text-xs text-slate-500">
+                      <span className="text-[11px] font-medium text-slate-400">Combined from:</span>
+                      {combinedData.sourceFields.map((sf, idx) => (
+                        <span
+                          key={sf.id}
+                          className="px-2 py-0.5 bg-slate-100 border border-slate-200 rounded-md text-[11px] font-medium text-slate-800"
+                        >
+                          {idx + 1}. {sf.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+                    {/* View switcher */}
+                    {!isGroupHidden && (
+                      <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg flex-wrap">
+                        <button
+                          onClick={() => setQuestionChartView(group.id, 'bubbles')}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                            currentView === 'bubbles'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                          Bubbles
+                        </button>
+                        <button
+                          onClick={() => setQuestionChartView(group.id, 'bar')}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                            currentView === 'bar'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          Bars
+                        </button>
+                        <button
+                          onClick={() => setQuestionChartView(group.id, 'donut')}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                            currentView === 'donut'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <PieChart className="w-3.5 h-3.5" />
+                          Donut
+                        </button>
+                        <button
+                          onClick={() => setQuestionChartView(group.id, 'radar')}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                            currentView === 'radar'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Compass className="w-3.5 h-3.5 text-purple-600" />
+                          Radar
+                        </button>
+                        <button
+                          onClick={() => setQuestionChartView(group.id, 'table')}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer flex items-center gap-1 ${
+                            currentView === 'table'
+                              ? 'bg-white text-slate-900 shadow-2xs font-semibold'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Table className="w-3.5 h-3.5" />
+                          Table
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Edit Merge Configuration */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMergeModalInitialFieldId(group.sourceFieldIds[0] || null);
+                        setShowMergeModal(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-all cursor-pointer"
+                    >
+                      <Merge className="w-3 h-3 text-indigo-600" />
+                      <span>Edit Merge</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Group Chart Body */}
+                {isGroupHidden ? (
+                  <div className="mt-4 p-4 bg-slate-50 rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
+                    Chart for this combined field is hidden.
+                  </div>
+                ) : combinedData.chartData.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400">
+                    No answers recorded across the merged fields in the selected range.
+                  </div>
+                ) : (
+                  <div className="mt-4">
+                    {currentView === 'bubbles' && <BubbleChart data={combinedData.chartData} />}
+                    {currentView === 'donut' && <DonutChart data={combinedData.chartData} />}
+                    {currentView === 'radar' && <RadarChart data={combinedData.chartData} />}
+                    {currentView === 'table' && (
+                      <div className="overflow-x-auto pt-2">
+                        <table className="w-full text-xs text-left">
+                          <thead className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-100">
+                            <tr>
+                              <th className="py-2.5 px-3">Option / Choice (Combined)</th>
+                              <th className="py-2.5 px-3 text-right">Responses</th>
+                              <th className="py-2.5 px-3 text-right">Percentage</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {combinedData.chartData.map((row) => (
+                              <tr key={row.label} className="hover:bg-slate-50/50">
+                                <td className="py-2.5 px-3 font-medium text-slate-800">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span>{row.label}</span>
+                                    {row.isMerged && (
+                                      <span className="px-1.5 py-0.2 bg-purple-100 text-purple-800 text-[10px] rounded font-semibold">
+                                        Merged ({row.mergedSources?.length || 0} options)
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono text-slate-600">
+                                  {row.count}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900">
+                                  {row.percentage}%
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    {currentView !== 'bubbles' && currentView !== 'donut' && currentView !== 'radar' && currentView !== 'table' && (
+                      <BarChart data={combinedData.chartData} horizontal={combinedData.chartData.length > 5} />
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {(() => {
+            const hiddenByMergeFieldIds = new Set<string>();
+            mergedFieldGroups.forEach((g) => {
+              if (g.hideSourceFields) {
+                g.sourceFieldIds.forEach((id) => hiddenByMergeFieldIds.add(id));
+              }
+            });
+
+            return form.fields.map((field, qIndex) => {
+              // If field is hidden because it was merged into a combined single field
+              if (hiddenByMergeFieldIds.has(field.id)) {
+                const parentGroup = mergedFieldGroups.find((g) => g.sourceFieldIds.includes(field.id));
+                return (
+                  <div
+                    key={field.id}
+                    className="bg-slate-50/80 rounded-2xl border border-dashed border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                        <Merge className="w-3.5 h-3.5" />
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800 block">
+                          Question {qIndex + 1}: {field.label}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          This field's data is merged into <strong>"{parentGroup?.title || 'Merged Field'}"</strong> above instead of displaying as a separate chart.
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMergeModalInitialFieldId(field.id);
+                        setShowMergeModal(true);
+                      }}
+                      className="text-xs text-indigo-600 hover:text-indigo-800 font-semibold underline cursor-pointer self-start sm:self-auto"
+                    >
+                      Configure Field Merge
+                    </button>
+                  </div>
+                );
+              }
             const isFilterField = field.id === perspectiveField?.id;
             const isQuestionHidden = hideAllCharts || !!hiddenQuestionIds[field.id];
 
@@ -1055,6 +1506,28 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
                       </div>
                     )}
 
+                    {/* Quick Merge Action for this Question (Visual Charts Only) */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMergeModalInitialFieldId(field.id);
+                        setShowMergeModal(true);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                        fieldOptionMerges.some((r) => r.fieldId === field.id)
+                          ? 'bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-semibold shadow-2xs'
+                          : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                      }`}
+                      title="Merge options or combine this question with another field (Visual Charts Only)"
+                    >
+                      <Merge className="w-3 h-3 text-purple-600" />
+                      <span>
+                        {fieldOptionMerges.some((r) => r.fieldId === field.id)
+                          ? `Merged (${fieldOptionMerges.filter((r) => r.fieldId === field.id).length})`
+                          : 'Merge'}
+                      </span>
+                    </button>
+
                     {/* Per-Question Hide/Show Chart Button (Password Protected) */}
                     <button
                       type="button"
@@ -1067,6 +1540,7 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
                               if (f.id !== field.id) newHidden[f.id] = true;
                             });
                             setHiddenQuestionIds(newHidden);
+                            persistHiddenState(newHidden, false);
                           } else {
                             toggleHideQuestion(field.id);
                           }
@@ -1157,34 +1631,11 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
 
                       {/* 2. Single Choice, Multi Choice, & Bubble Select */}
                       {(field.type === 'single-choice' || field.type === 'multi-choice' || field.type === 'bubble-select') && (() => {
-                        // Aggregate counts
-                        const counts: Record<string, number> = {};
-                        // Initialize all options with 0 so all predefined options show up
-                        if (field.options) {
-                          field.options.forEach((opt) => {
-                            counts[opt] = 0;
-                          });
-                        }
-
-                        validAnswers.forEach((ans) => {
-                          const items = Array.isArray(ans) ? ans : [ans];
-                          items.forEach((item) => {
-                            if (item) {
-                              counts[item] = (counts[item] || 0) + 1;
-                            }
-                          });
-                        });
-
-                        const totalSelections = Object.values(counts).reduce((a, b) => a + b, 0);
-
-                        const chartData = Object.entries(counts).map(([label, count]) => ({
-                          label,
-                          count,
-                          percentage: totalSelections > 0 ? Math.round((count / totalSelections) * 100) : 0,
-                        }));
-
-                        // Sort by votes descending
-                        chartData.sort((a, b) => b.count - a.count);
+                        const { chartData } = getAggregatedChartData(
+                          field,
+                          filteredResponses,
+                          fieldOptionMerges
+                        );
 
                         if (currentView === 'bubbles') {
                           return <BubbleChart data={chartData} />;
@@ -1220,7 +1671,16 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
                                 <tbody className="divide-y divide-slate-100">
                                   {chartData.map((row) => (
                                     <tr key={row.label} className="hover:bg-slate-50/50">
-                                      <td className="py-2.5 px-3 font-medium text-slate-800">{row.label}</td>
+                                      <td className="py-2.5 px-3 font-medium text-slate-800">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <span>{row.label}</span>
+                                          {row.isMerged && (
+                                            <span className="px-1.5 py-0.2 bg-purple-100 text-purple-800 text-[10px] rounded font-semibold">
+                                              Merged ({row.mergedSources?.length || 0} options)
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
                                       <td className="py-2.5 px-3 text-right font-mono text-slate-600">
                                         {row.count}
                                       </td>
@@ -1263,9 +1723,24 @@ export const VisualCharts: React.FC<VisualChartsProps> = ({
               )}
             </div>
           );
-        })}
+        });
+      })()}
         </div>
       ))}
+
+      {/* Merge Data Fields Modal (Visual Charts Only) */}
+      {showMergeModal && (
+        <MergeDataFieldsModal
+          form={form}
+          responses={responses}
+          initialFieldId={mergeModalInitialFieldId}
+          onClose={() => {
+            setShowMergeModal(false);
+            setMergeModalInitialFieldId(null);
+          }}
+          onUpdateMerges={handleUpdateMerges}
+        />
+      )}
 
       {/* Password Prompt Modal for Visibility Changes */}
       <PasswordPromptModal

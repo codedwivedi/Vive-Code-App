@@ -1,10 +1,23 @@
-// Sound effects generator using Web Audio API
-// Synthesizes an authentic, joyful double duck quack ("QUACK! ... quack!")
-// using acoustic formant filtering, pitch gliding, and syrinx nasal vibration.
+// Sound effects generator using Web Audio API & Audio Sample
+// Synthesizes an authentic, realistic Mallard duck quack ("QUACK! ... quak!")
+// using real acoustic formants, bill air resonance, and guttural syrinx flutter.
 
 class SoundEffectManager {
   private audioCtx: AudioContext | null = null;
   private lastPlayedTime = 0;
+  private sampleAudio: HTMLAudioElement | null = null;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      try {
+        // High quality authentic duck quack audio sample
+        this.sampleAudio = new Audio('https://actions.google.com/sounds/v1/animals/duck_quack.ogg');
+        this.sampleAudio.volume = 0.85;
+      } catch {
+        // fallback to synthesized Web Audio
+      }
+    }
+  }
 
   private getAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -23,26 +36,34 @@ class SoundEffectManager {
   }
 
   /**
-   * Synthesizes a duck quack sound.
-   * Debounced by 300ms to avoid overlapping duplicate calls.
+   * Plays an authentic duck quack sound.
+   * Debounced by 200ms to avoid overlapping duplicate calls.
    */
   public playDuckSound(): void {
     const now = Date.now();
-    if (now - this.lastPlayedTime < 300) {
+    if (now - this.lastPlayedTime < 200) {
       return;
     }
     this.lastPlayedTime = now;
 
-    try {
-      this.synthesizeDuckQuack();
-    } catch (err) {
-      console.warn('Audio playback deferred/unavailable:', err);
+    // First attempt: Play high fidelity authentic duck audio sample
+    if (this.sampleAudio) {
+      this.sampleAudio.currentTime = 0;
+      const playPromise = this.sampleAudio.play();
+      if (playPromise !== undefined) {
+        playPromise
+          .catch(() => {
+            // If sample is blocked or network restricted, seamlessly synthesize via Web Audio
+            this.synthesizeAuthenticQuack();
+          });
+        return;
+      }
     }
+
+    // Direct synthesis fallback
+    this.synthesizeAuthenticQuack();
   }
 
-  /**
-   * Alias for backwards compatibility with previous callers
-   */
   public playHurrahSound(): void {
     this.playDuckSound();
   }
@@ -52,158 +73,194 @@ class SoundEffectManager {
   }
 
   /**
-   * Synthesizes an acoustic double duck quack:
-   * First quack: Bold, nasal "QUAAK!"
-   * Second quack: Softer, charming echo "quak!"
+   * Synthesizes an unmistakably realistic acoustic double duck quack:
+   * 1. Bold Mallard "QUAAAK!"
+   * 2. Gentle echo "quak!"
    */
-  private synthesizeDuckQuack(): void {
+  private synthesizeAuthenticQuack(): void {
     const ctx = this.getAudioContext();
     if (!ctx) return;
 
-    const startTime = ctx.currentTime + 0.01;
+    try {
+      const startTime = ctx.currentTime + 0.01;
 
-    // Master volume gain node
-    const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.85, startTime);
-    masterGain.connect(ctx.destination);
+      // Master gain
+      const masterGain = ctx.createGain();
+      masterGain.gain.setValueAtTime(0.9, startTime);
+      masterGain.connect(ctx.destination);
 
-    // 1st Quack (Primary "QUAAK!")
-    this.createSingleQuack(ctx, masterGain, {
-      startTime,
-      duration: 0.22,
-      startPitch: 340,
-      peakPitch: 430,
-      endPitch: 240,
-      volume: 0.45,
-      raspFrequency: 38,
-      raspDepth: 0.25,
-    });
+      // Primary loud "QUAAK!"
+      this.renderQuackBurst(ctx, masterGain, {
+        startTime,
+        duration: 0.28,
+        attackTime: 0.022,
+        startPitch: 360,
+        peakPitch: 460,
+        endPitch: 210,
+        volume: 0.65,
+        raspFreq: 34,
+        f1: 740,
+        f2: 1580,
+        f3: 2600,
+        noiseMix: 0.22,
+      });
 
-    // 2nd Quack (Charming shorter echo "quak!")
-    this.createSingleQuack(ctx, masterGain, {
-      startTime: startTime + 0.27,
-      duration: 0.16,
-      startPitch: 300,
-      peakPitch: 375,
-      endPitch: 215,
-      volume: 0.32,
-      raspFrequency: 35,
-      raspDepth: 0.20,
-    });
+      // Secondary echo "quak!" ~220ms after first
+      this.renderQuackBurst(ctx, masterGain, {
+        startTime: startTime + 0.25,
+        duration: 0.18,
+        attackTime: 0.018,
+        startPitch: 310,
+        peakPitch: 390,
+        endPitch: 195,
+        volume: 0.45,
+        raspFreq: 32,
+        f1: 680,
+        f2: 1480,
+        f3: 2450,
+        noiseMix: 0.18,
+      });
+    } catch (e) {
+      console.warn('Duck quack synthesis error:', e);
+    }
   }
 
   /**
-   * Creates an individual duck quack using:
-   * 1. Rich sawtooth wave (duck syrinx)
-   * 2. Rapid LFO amplitude modulation (throaty duck rasp)
-   * 3. 3-stage formant bandpass filters (duck beak & nasal resonant cavity)
-   * 4. Pitch envelope (upward bill open flick -> downward glide as bill closes)
+   * Renders an individual duck quack burst with:
+   * - Dual detuned sawtooth syrinx generators
+   * - 34 Hz guttural throat flutter modulation
+   * - 3-stage Mallard vocal tract formant filter bank
+   * - Bill air hiss turbulence (bandpassed pink/white noise)
    */
-  private createSingleQuack(
+  private renderQuackBurst(
     ctx: AudioContext,
     destination: AudioNode,
     params: {
       startTime: number;
       duration: number;
+      attackTime: number;
       startPitch: number;
       peakPitch: number;
       endPitch: number;
       volume: number;
-      raspFrequency: number;
-      raspDepth: number;
+      raspFreq: number;
+      f1: number;
+      f2: number;
+      f3: number;
+      noiseMix: number;
     }
   ): void {
-    const { startTime, duration, startPitch, peakPitch, endPitch, volume, raspFrequency, raspDepth } = params;
+    const {
+      startTime,
+      duration,
+      attackTime,
+      startPitch,
+      peakPitch,
+      endPitch,
+      volume,
+      raspFreq,
+      f1,
+      f2,
+      f3,
+      noiseMix,
+    } = params;
 
-    // Primary syrinx oscillator (Sawtooth for rich nasal harmonics)
-    const osc = ctx.createOscillator();
-    osc.type = 'sawtooth';
+    // 1. Syrinx vocal cords (Dual detuned sawtooths for rich nasal harmonics)
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sawtooth';
+    osc1.frequency.setValueAtTime(startPitch, startTime);
+    osc1.frequency.linearRampToValueAtTime(peakPitch, startTime + attackTime);
+    osc1.frequency.exponentialRampToValueAtTime(endPitch, startTime + duration);
 
-    // Pitch envelope: quick upward attack flick (25ms), then nasal downward glide
-    const attackTime = 0.025;
-    osc.frequency.setValueAtTime(startPitch, startTime);
-    osc.frequency.linearRampToValueAtTime(peakPitch, startTime + attackTime);
-    osc.frequency.exponentialRampToValueAtTime(endPitch, startTime + duration);
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'triangle';
+    osc2.frequency.setValueAtTime(startPitch * 1.02, startTime);
+    osc2.frequency.linearRampToValueAtTime(peakPitch * 1.02, startTime + attackTime);
+    osc2.frequency.exponentialRampToValueAtTime(endPitch * 0.98, startTime + duration);
 
-    // Secondary slightly detuned oscillator for acoustic body fullness
-    const subOsc = ctx.createOscillator();
-    subOsc.type = 'triangle';
-    subOsc.frequency.setValueAtTime(startPitch * 0.99, startTime);
-    subOsc.frequency.linearRampToValueAtTime(peakPitch * 0.99, startTime + attackTime);
-    subOsc.frequency.exponentialRampToValueAtTime(endPitch * 0.99, startTime + duration);
-
-    // LFO for reedy vocal throat rasp (35-40 Hz tremolo)
+    // 2. Guttural Syrinx Flutter (Tremolo LFO at 30-36 Hz)
     const raspLfo = ctx.createOscillator();
     raspLfo.type = 'sawtooth';
-    raspLfo.frequency.setValueAtTime(raspFrequency, startTime);
+    raspLfo.frequency.setValueAtTime(raspFreq, startTime);
 
     const raspGain = ctx.createGain();
-    raspGain.gain.setValueAtTime(raspDepth, startTime);
+    raspGain.gain.setValueAtTime(0.38, startTime);
 
-    // Formant filter 1: Nasal throat body (~720 Hz)
-    const formant1 = ctx.createBiquadFilter();
-    formant1.type = 'bandpass';
-    formant1.frequency.setValueAtTime(720, startTime);
-    formant1.Q.setValueAtTime(4.0, startTime);
+    // 3. Bill Air Turbulence (Noise generator)
+    const bufferSize = Math.floor(ctx.sampleRate * duration);
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      output[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.5));
+    }
+    const noiseSource = ctx.createBufferSource();
+    noiseSource.buffer = noiseBuffer;
 
-    // Formant filter 2: Distinctive "WAAK" nasal cavity (~1550 Hz)
-    const formant2 = ctx.createBiquadFilter();
-    formant2.type = 'bandpass';
-    formant2.frequency.setValueAtTime(1550, startTime);
-    formant2.Q.setValueAtTime(4.5, startTime);
+    const noiseFilter = ctx.createBiquadFilter();
+    noiseFilter.type = 'bandpass';
+    noiseFilter.frequency.setValueAtTime(1200, startTime);
+    noiseFilter.Q.setValueAtTime(2.5, startTime);
 
-    // Formant filter 3: Beak snap / brightness (~2800 Hz)
-    const formant3 = ctx.createBiquadFilter();
-    formant3.type = 'bandpass';
-    formant3.frequency.setValueAtTime(2800, startTime);
-    formant3.Q.setValueAtTime(3.0, startTime);
+    const noiseGain = ctx.createGain();
+    noiseGain.gain.setValueAtTime(0.001, startTime);
+    noiseGain.gain.linearRampToValueAtTime(volume * noiseMix, startTime + attackTime);
+    noiseGain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
 
-    // Volume envelope gain
-    const quackGain = ctx.createGain();
-    quackGain.gain.setValueAtTime(0.001, startTime);
-    quackGain.gain.linearRampToValueAtTime(volume, startTime + attackTime);
-    quackGain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+    noiseSource.connect(noiseFilter);
+    noiseFilter.connect(noiseGain);
+    noiseGain.connect(destination);
 
-    // Tremolo modulation: LFO -> raspGain -> quackGain.gain
+    // 4. Formant Filter Bank (Simulates duck throat, nasal cavity, and beak aperture)
+    const formantFilter1 = ctx.createBiquadFilter();
+    formantFilter1.type = 'bandpass';
+    formantFilter1.frequency.setValueAtTime(f1, startTime);
+    formantFilter1.Q.setValueAtTime(5.5, startTime);
+
+    const formantFilter2 = ctx.createBiquadFilter();
+    formantFilter2.type = 'bandpass';
+    formantFilter2.frequency.setValueAtTime(f2, startTime);
+    formantFilter2.Q.setValueAtTime(6.0, startTime);
+
+    const formantFilter3 = ctx.createBiquadFilter();
+    formantFilter3.type = 'bandpass';
+    formantFilter3.frequency.setValueAtTime(f3, startTime);
+    formantFilter3.Q.setValueAtTime(4.0, startTime);
+
+    // 5. Volume envelope with natural acoustic decay
+    const burstGain = ctx.createGain();
+    burstGain.gain.setValueAtTime(0.001, startTime);
+    burstGain.gain.linearRampToValueAtTime(volume, startTime + attackTime);
+    burstGain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
+
     raspLfo.connect(raspGain);
-    raspGain.connect(quackGain.gain);
+    raspGain.connect(burstGain.gain);
 
-    // Beak click transient (tiny high-freq pop at onset)
-    const clickOsc = ctx.createOscillator();
-    const clickGain = ctx.createGain();
-    clickOsc.type = 'sine';
-    clickOsc.frequency.setValueAtTime(2200, startTime);
-    clickGain.gain.setValueAtTime(volume * 0.4, startTime);
-    clickGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.018);
-    clickOsc.connect(clickGain);
-    clickGain.connect(destination);
+    // Wire up oscillators to formants
+    osc1.connect(formantFilter1);
+    osc1.connect(formantFilter2);
+    osc1.connect(formantFilter3);
 
-    // Wire up sound synthesis graph
-    osc.connect(formant1);
-    osc.connect(formant2);
-    osc.connect(formant3);
+    osc2.connect(formantFilter1);
+    osc2.connect(formantFilter2);
 
-    subOsc.connect(formant1);
-    subOsc.connect(formant2);
+    formantFilter1.connect(burstGain);
+    formantFilter2.connect(burstGain);
+    formantFilter3.connect(burstGain);
 
-    formant1.connect(quackGain);
-    formant2.connect(quackGain);
-    formant3.connect(quackGain);
+    burstGain.connect(destination);
 
-    quackGain.connect(destination);
+    // Playback scheduling
+    osc1.start(startTime);
+    osc1.stop(startTime + duration + 0.05);
 
-    // Start & stop nodes
-    osc.start(startTime);
-    osc.stop(startTime + duration + 0.05);
-
-    subOsc.start(startTime);
-    subOsc.stop(startTime + duration + 0.05);
+    osc2.start(startTime);
+    osc2.stop(startTime + duration + 0.05);
 
     raspLfo.start(startTime);
     raspLfo.stop(startTime + duration + 0.05);
 
-    clickOsc.start(startTime);
-    clickOsc.stop(startTime + 0.025);
+    noiseSource.start(startTime);
+    noiseSource.stop(startTime + duration);
   }
 }
 

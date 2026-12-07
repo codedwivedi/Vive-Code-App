@@ -244,7 +244,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({
                 title="Configure Google Chat notifications when options (e.g. Yes/No) are selected"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Chat Alerts</span>
+                <span>Webhooks &amp; Alerts</span>
                 {form.chatNotificationRules &&
                   form.chatNotificationRules.filter((r) => r.enabled).length > 0 && (
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />

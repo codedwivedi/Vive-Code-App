@@ -11,6 +11,10 @@ import {
   FileSpreadsheet,
   Sparkles,
   MessageSquare,
+  UserCheck,
+  Copy,
+  Plus,
+  Minus,
 } from 'lucide-react';
 import { getThemeGradient } from '../utils/themeGradients';
 import { soundEffects } from '../utils/soundEffects';
@@ -18,6 +22,15 @@ import { soundEffects } from '../utils/soundEffects';
 interface FormFillerProps {
   form: FormDefinition;
   onSubmitResponse: (response: FormResponse) => void;
+  onDuplicateResponse?: (
+    sourceResponse: FormResponse,
+    count: number,
+    options?: {
+      answersOverride?: Record<string, any>;
+      submittedAtOverride?: string;
+      triggerChatAlerts?: boolean;
+    }
+  ) => Promise<void> | void;
   onViewCharts: () => void;
   existingResponses?: FormResponse[];
 }
@@ -33,12 +46,17 @@ const RATING_LABELS: Record<number, string> = {
 export const FormFiller: React.FC<FormFillerProps> = ({
   form,
   onSubmitResponse,
+  onDuplicateResponse,
   onViewCharts,
   existingResponses = [],
 }) => {
   const [answers, setAnswers] = useState<Record<string, any>>({});
   const [hoveredStars, setHoveredStars] = useState<Record<string, number>>({});
   const [submitted, setSubmitted] = useState(false);
+  const [lastSubmittedResponse, setLastSubmittedResponse] = useState<FormResponse | null>(null);
+  const [quickDupCountInput, setQuickDupCountInput] = useState<string>('1');
+  const [duplicatedSoFar, setDuplicatedSoFar] = useState<number>(0);
+  const [isDuplicating, setIsDuplicating] = useState<boolean>(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [activeFocusedField, setActiveFocusedField] = useState<string | null>(null);
 
@@ -131,13 +149,40 @@ export const FormFiller: React.FC<FormFillerProps> = ({
 
     soundEffects.playDuckSound();
     onSubmitResponse(newResponse);
+    setLastSubmittedResponse(newResponse);
+    setQuickDupCountInput('1');
+    setDuplicatedSoFar(0);
     setSubmitted(true);
   };
 
   const handleResetAndSubmitAnother = () => {
     setAnswers({});
     setErrors({});
+    setLastSubmittedResponse(null);
+    setDuplicatedSoFar(0);
     setSubmitted(false);
+  };
+
+  const handleCloneAndEditAgain = () => {
+    setErrors({});
+    setDuplicatedSoFar(0);
+    setSubmitted(false);
+  };
+
+  const parsedQuickDupCount = Math.max(
+    1,
+    Math.min(500, parseInt(quickDupCountInput, 10) || 1)
+  );
+
+  const handleQuickDuplicateNow = async () => {
+    if (!lastSubmittedResponse || !onDuplicateResponse || isDuplicating) return;
+    setIsDuplicating(true);
+    try {
+      await onDuplicateResponse(lastSubmittedResponse, parsedQuickDupCount);
+      setDuplicatedSoFar((prev) => prev + parsedQuickDupCount);
+    } finally {
+      setIsDuplicating(false);
+    }
   };
 
   if (submitted) {
@@ -185,7 +230,96 @@ export const FormFiller: React.FC<FormFillerProps> = ({
             )}
         </div>
 
-        <div className="space-y-3">
+        {/* Duplicate Record Section (Create as many identical copies or clone & edit) */}
+        {onDuplicateResponse && lastSubmittedResponse && (
+          <div className="mb-5 p-4 bg-emerald-50/70 border border-emerald-200/90 rounded-2xl text-left space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Copy className="w-3.5 h-3.5" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900">
+                    Duplicate This Record
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    Add as many identical copies as you need right now
+                  </p>
+                </div>
+              </div>
+              {duplicatedSoFar > 0 && (
+                <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-lg">
+                  +{duplicatedSoFar} added
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setQuickDupCountInput(String(Math.max(1, parsedQuickDupCount - 1)))
+                  }
+                  className="w-7 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={quickDupCountInput}
+                  onChange={(e) => setQuickDupCountInput(e.target.value)}
+                  onBlur={() => setQuickDupCountInput(String(parsedQuickDupCount))}
+                  className="w-16 h-8 text-center font-mono font-bold text-xs bg-white border border-emerald-400 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setQuickDupCountInput(String(Math.min(500, parsedQuickDupCount + 1)))
+                  }
+                  className="w-7 h-8 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 flex items-center justify-center text-slate-700 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                {[1, 2, 5, 10].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setQuickDupCountInput(String(preset))}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                      parsedQuickDupCount === preset
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400'
+                    }`}
+                  >
+                    {preset}×
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={isDuplicating}
+                onClick={handleQuickDuplicateNow}
+                className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 h-8 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shadow-2xs"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>
+                  {isDuplicating
+                    ? 'Duplicating...'
+                    : `Duplicate ${parsedQuickDupCount}×`}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-2.5">
           <button
             onClick={onViewCharts}
             className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 ${theme.buttonGradient} rounded-xl text-sm font-semibold transition-all cursor-pointer`}
@@ -195,11 +329,20 @@ export const FormFiller: React.FC<FormFillerProps> = ({
           </button>
 
           <button
+            type="button"
+            onClick={handleCloneAndEditAgain}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Fill Again with Same Answers (Clone &amp; Edit)
+          </button>
+
+          <button
             onClick={handleResetAndSubmitAnother}
             className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-medium transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Submit Another Response
+            Submit Another Response (Blank)
           </button>
         </div>
       </div>
@@ -301,15 +444,27 @@ export const FormFiller: React.FC<FormFillerProps> = ({
                     </div>
                   </div>
 
-                  {field.trackDuplicates && (
-                    <span
-                      className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-full shrink-0"
-                      title="Duplicate checking is active for this field"
-                    >
-                      <Repeat className="w-2.5 h-2.5 text-amber-600" />
-                      Duplicate Check
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {field.id === form.dailyReportPersonFieldId && (
+                      <span
+                        className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200/80 px-2 py-0.5 rounded-full"
+                        title="Responses to this question are mapped to Staff Daily Reports"
+                      >
+                        <UserCheck className="w-2.5 h-2.5 text-emerald-600" />
+                        Staff Member
+                      </span>
+                    )}
+
+                    {field.trackDuplicates && (
+                      <span
+                        className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded-full"
+                        title="Duplicate checking is active for this field"
+                      >
+                        <Repeat className="w-2.5 h-2.5 text-amber-600" />
+                        Duplicate Check
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 

@@ -153,13 +153,19 @@ export function buildGoogleChatPayload(
       ? form.fields.filter((f) => design.visibleFieldIds?.includes(f.id))
       : form.fields;
 
+  const optionsOnNewLine = design.optionsOnNewLine !== false;
+
   // 1. Text-Only Mode (Minimal Markdown Format)
   if (layout === 'simple-text') {
     const textLines = [
       `${notifyPrefix}*${titleText}*`,
       subtitleText ? `_${subtitleText}_` : '',
       introText ? `\n${introText}\n` : '',
-      targetField ? `👉 *${targetField.label}:* \`${answerDisplay}\`` : '',
+      targetField
+        ? Array.isArray(targetAnswer) && optionsOnNewLine
+          ? `👉 *${targetField.label}:*\n${targetAnswer.map((item) => `  ◦ \`${item}\``).join('\n')}`
+          : `👉 *${targetField.label}:* \`${answerDisplay}\``
+        : '',
     ];
 
     if (rule.includeFullSummary !== false) {
@@ -168,8 +174,19 @@ export function buildGoogleChatPayload(
         if (f.id === targetField?.id) return;
         const val = response.answers[f.id];
         if (val !== undefined && val !== null && val !== '') {
-          const str = Array.isArray(val) ? val.join(', ') : String(val);
-          textLines.push(`• *${f.label}:* ${str}`);
+          if (Array.isArray(val)) {
+            if (optionsOnNewLine) {
+              textLines.push(`• *${f.label}:*\n${val.map((item) => `  ◦ ${item}`).join('\n')}`);
+            } else {
+              textLines.push(`• *${f.label}:* ${val.join(', ')}`);
+            }
+          } else {
+            if (optionsOnNewLine) {
+              textLines.push(`• *${f.label}:*\n  ${val}`);
+            } else {
+              textLines.push(`• *${f.label}:* ${val}`);
+            }
+          }
         }
       });
     }
@@ -198,11 +215,20 @@ export function buildGoogleChatPayload(
   // Trigger Condition Highlight Widget
   if (targetField) {
     const accentColor = design.accentColor || '#059669';
+    const isTargetArray = Array.isArray(targetAnswer);
+    const targetFormatted = isTargetArray
+      ? optionsOnNewLine
+        ? targetAnswer.map((item) => `&nbsp;&nbsp;◦ <font color="${accentColor}"><b>${item}</b></font>`).join('<br>')
+        : `<font color="${accentColor}"><b>${targetAnswer.join(', ')}</b></font>`
+      : `<font color="${accentColor}"><b>${answerDisplay}</b></font>`;
+
     widgets.push({
       decoratedText: {
         topLabel: 'Trigger Question',
         text: `<b>${targetField.label}</b>`,
-        bottomLabel: `Option Selected: <font color="${accentColor}"><b>${answerDisplay}</b></font>`,
+        bottomLabel: isTargetArray && optionsOnNewLine
+          ? `Options Selected:<br>${targetFormatted}`
+          : `Option Selected: ${targetFormatted}`,
         startIcon: {
           knownIcon: 'STAR',
         },
@@ -216,27 +242,66 @@ export function buildGoogleChatPayload(
       if (field.id === targetField?.id) return;
       const val = response.answers[field.id];
       if (val !== undefined && val !== null && val !== '') {
-        const strVal = Array.isArray(val) ? val.join(', ') : String(val);
-        widgets.push({
-          decoratedText: {
-            topLabel: field.label,
-            text: strVal,
-          },
-        });
+        if (Array.isArray(val)) {
+          if (optionsOnNewLine) {
+            // Display each option on its own distinct line
+            const formattedOptions = val.map((item) => `◦ ${item}`).join('<br>');
+            widgets.push({
+              decoratedText: {
+                topLabel: field.label,
+                text: formattedOptions,
+                wrapText: true,
+              },
+            });
+          } else {
+            widgets.push({
+              decoratedText: {
+                topLabel: field.label,
+                text: val.join(', '),
+              },
+            });
+          }
+        } else {
+          widgets.push({
+            decoratedText: {
+              topLabel: field.label,
+              text: String(val),
+            },
+          });
+        }
       }
     });
   }
 
   // Compact layout: small summary widget
   if (layout === 'compact' && rule.includeFullSummary !== false) {
-    const otherAnswers = fieldsToInclude
-      .filter((f) => f.id !== targetField?.id && response.answers[f.id])
-      .map((f) => `• <b>${f.label}:</b> ${Array.isArray(response.answers[f.id]) ? response.answers[f.id].join(', ') : response.answers[f.id]}`);
+    const otherAnswers: string[] = [];
+    fieldsToInclude.forEach((f) => {
+      if (f.id === targetField?.id) return;
+      const val = response.answers[f.id];
+      if (val === undefined || val === null || val === '') return;
+
+      if (Array.isArray(val)) {
+        if (optionsOnNewLine) {
+          otherAnswers.push(
+            `• <b>${f.label}:</b><br>${val.map((item) => `&nbsp;&nbsp;◦ ${item}`).join('<br>')}`
+          );
+        } else {
+          otherAnswers.push(`• <b>${f.label}:</b> ${val.join(', ')}`);
+        }
+      } else {
+        if (optionsOnNewLine) {
+          otherAnswers.push(`• <b>${f.label}:</b><br>&nbsp;&nbsp;${val}`);
+        } else {
+          otherAnswers.push(`• <b>${f.label}:</b> ${val}`);
+        }
+      }
+    });
 
     if (otherAnswers.length > 0) {
       widgets.push({
         textParagraph: {
-          text: otherAnswers.slice(0, 4).join('<br>'),
+          text: otherAnswers.slice(0, 6).join('<br><br>'),
         },
       });
     }
@@ -287,7 +352,34 @@ export function buildGoogleChatPayload(
   }
 
   // Fallback text line
-  const fallbackText = `${notifyPrefix}🔔 *${titleText}*\n👉 *${targetField ? targetField.label : 'Option'}:* ${answerDisplay}\n⏱️ ${humanDate}`;
+  let fallbackAnswers = '';
+  if (rule.includeFullSummary !== false) {
+    const summaryItems: string[] = [];
+    fieldsToInclude.forEach((f) => {
+      if (f.id === targetField?.id) return;
+      const val = response.answers[f.id];
+      if (val !== undefined && val !== null && val !== '') {
+        if (Array.isArray(val)) {
+          if (optionsOnNewLine) {
+            summaryItems.push(`• *${f.label}:*\n${val.map((item) => `  ◦ ${item}`).join('\n')}`);
+          } else {
+            summaryItems.push(`• *${f.label}:* ${val.join(', ')}`);
+          }
+        } else {
+          if (optionsOnNewLine) {
+            summaryItems.push(`• *${f.label}:*\n  ${val}`);
+          } else {
+            summaryItems.push(`• *${f.label}:* ${val}`);
+          }
+        }
+      }
+    });
+    if (summaryItems.length > 0) {
+      fallbackAnswers = `\n\n*Answers Summary:*\n${summaryItems.join('\n')}`;
+    }
+  }
+
+  const fallbackText = `${notifyPrefix}🔔 *${titleText}*\n👉 *${targetField ? targetField.label : 'Option'}:* ${answerDisplay}\n⏱️ ${humanDate}${fallbackAnswers}`;
 
   return {
     text: fallbackText,
@@ -399,6 +491,11 @@ export async function sendTestGoogleChatMessage(
   form.fields.forEach((f) => {
     if (f.id === rule?.fieldId) {
       mockAnswers[f.id] = rule.expectedValue || 'Yes';
+    } else if (f.options && f.options.length > 1) {
+      // Provide multiple options for multi-choice fields to test new-line options layout
+      mockAnswers[f.id] = f.type === 'multi-choice' || (f.type === 'bubble-select' && f.bubbleMultiple)
+        ? f.options.slice(0, 3)
+        : f.options[0];
     } else if (f.options && f.options.length > 0) {
       mockAnswers[f.id] = f.options[0];
     } else if (f.type === 'number') {
@@ -453,8 +550,16 @@ export async function dispatchFormSubmissionChatAlerts(
 
   for (const rule of matchingRules) {
     try {
+      const targetWebhook =
+        rule.webhookUrl?.trim() ||
+        form.instantAlertsWebhookUrl?.trim() ||
+        form.defaultChatWebhookUrl?.trim();
+      if (!targetWebhook) {
+        errors.push(`${rule.name}: No Webhook URL configured`);
+        continue;
+      }
       const payload = buildGoogleChatPayload(form, response, rule, appUrl, spreadsheetUrl);
-      const res = await sendGoogleChatMessage(rule.webhookUrl, payload);
+      const res = await sendGoogleChatMessage(targetWebhook, payload);
       if (res.success) {
         dispatchedCount++;
       } else if (res.error) {

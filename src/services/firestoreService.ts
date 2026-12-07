@@ -13,12 +13,13 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { FormDefinition, FormResponse, LinkedSheetConfig } from '../types';
+import { FormDefinition, FormResponse, LinkedSheetConfig, PersonDailyReportSchedule } from '../types';
 import { createBlankForm } from '../data/templates';
 
 const FIRESTORE_DATABASE_ID = 'ai-studio-peppyformformbui-63a94055-f1a5-4685-88d5-fe1d95baaab1';
 const SETTING_SHEETS_CONFIG_DOC = 'sheets_config';
 const SETTING_ACTIVE_FORM_DOC = 'active_form';
+const SETTING_DAILY_REPORTS_DOC = 'daily_reports';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const db = getFirestore(app, FIRESTORE_DATABASE_ID);
@@ -149,6 +150,33 @@ export async function saveResponseToFirestore(response: FormResponse): Promise<v
   await setDoc(docRef, clean);
 }
 
+// Batch save multiple responses to Firestore (chunked at 400 docs per WriteBatch)
+export async function batchSaveResponsesToFirestore(responsesList: FormResponse[]): Promise<void> {
+  if (!responsesList || responsesList.length === 0) return;
+
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < responsesList.length; i += CHUNK_SIZE) {
+    const chunk = responsesList.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const resp of chunk) {
+      const docRef = doc(db, 'responses', resp.id);
+      const clean = cleanForFirestore(resp);
+      batch.set(docRef, clean);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      console.error('Firestore batch save responses error:', {
+        operationType: 'write',
+        path: 'responses',
+        count: chunk.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  }
+}
+
 // Save form definition to Firestore
 export async function saveFormToFirestore(form: FormDefinition): Promise<void> {
   const docRef = doc(db, 'forms', form.id);
@@ -246,6 +274,49 @@ export async function updateResponseSheetSyncStatus(
 ): Promise<void> {
   const docRef = doc(db, 'responses', responseId);
   await setDoc(docRef, { syncedToSheet }, { merge: true });
+}
+
+// Persist daily report schedules and webhook to Firestore
+export async function saveDailyReportSchedules(
+  schedules: PersonDailyReportSchedule[],
+  defaultWebhookUrl?: string,
+  autoDispatchEnabled?: boolean
+): Promise<void> {
+  const docRef = doc(db, 'settings', SETTING_DAILY_REPORTS_DOC);
+  const clean = cleanForFirestore({
+    schedules,
+    defaultWebhookUrl: defaultWebhookUrl || '',
+    ...(autoDispatchEnabled !== undefined ? { autoDispatchEnabled } : {}),
+    updatedAt: new Date().toISOString(),
+  });
+  await setDoc(docRef, clean, { merge: true });
+}
+
+// Subscribe to daily report schedules in Firestore
+export function subscribeToDailyReportSchedules(
+  onUpdate: (data: { schedules: PersonDailyReportSchedule[]; defaultWebhookUrl?: string; autoDispatchEnabled?: boolean }) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const docRef = doc(db, 'settings', SETTING_DAILY_REPORTS_DOC);
+  return onSnapshot(
+    docRef,
+    (snapshot) => {
+      if (snapshot.exists()) {
+        const d = snapshot.data();
+        onUpdate({
+          schedules: Array.isArray(d.schedules) ? (d.schedules as PersonDailyReportSchedule[]) : [],
+          defaultWebhookUrl: d.defaultWebhookUrl || '',
+          autoDispatchEnabled: typeof d.autoDispatchEnabled === 'boolean' ? d.autoDispatchEnabled : false,
+        });
+      } else {
+        onUpdate({ schedules: [], defaultWebhookUrl: '', autoDispatchEnabled: false });
+      }
+    },
+    (err) => {
+      console.warn('Firestore daily reports subscription error:', err);
+      if (onError) onError(err);
+    }
+  );
 }
 
 // Complete wipe: delete all responses, all forms, unlinks Google Sheet, and creates a clean starting form

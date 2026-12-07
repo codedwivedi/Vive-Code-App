@@ -9,6 +9,10 @@ import {
   getStoredActiveFormId,
   saveStoredActiveFormId,
   clearAllStoredData,
+  getStoredDailySchedules,
+  saveStoredDailySchedules,
+  getStoredDailyAutoDispatch,
+  saveStoredDailyAutoDispatch,
 } from './utils/storage';
 import { createBlankForm } from './data/templates';
 import { initAuth, getCachedAccessToken, logout, setCachedAccessToken } from './services/googleAuth';
@@ -28,6 +32,7 @@ import {
   subscribeToActiveFormId,
   saveActiveFormIdToFirestore,
   saveResponseToFirestore,
+  batchSaveResponsesToFirestore,
   saveFormToFirestore,
   deleteFormFromFirestore,
   deleteResponseFromFirestore,
@@ -51,6 +56,18 @@ import { PasswordPromptModal } from './components/PasswordPromptModal';
 import { PeppyDuckLogo } from './components/PeppyDuckLogo';
 import { soundEffects } from './utils/soundEffects';
 import { dispatchFormSubmissionChatAlerts } from './services/googleChatService';
+import { DailyReportManagerModal } from './components/DailyReportManagerModal';
+import { PersonDailyReportSchedule } from './types';
+import {
+  getDefaultPersonSchedules,
+  isReportDueNow,
+  getTodayDateString,
+  sendPersonDailyReport,
+} from './services/dailyReportService';
+import {
+  subscribeToDailyReportSchedules,
+  saveDailyReportSchedules,
+} from './services/firestoreService';
 import {
   Check,
   FileSpreadsheet,
@@ -59,6 +76,8 @@ import {
   Share2,
   ChevronRight,
   Plus,
+  Calendar,
+  MessageSquare,
 } from 'lucide-react';
 
 export default function App() {
@@ -72,6 +91,37 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isBuilderUnlocked, setIsBuilderUnlocked] = useState(false);
   const [showAdminUnlockModal, setShowAdminUnlockModal] = useState(false);
+
+  // Daily Shift Reports state
+  const [showDailyReportsModal, setShowDailyReportsModal] = useState(false);
+  const [dailySchedules, setDailySchedules] = useState<PersonDailyReportSchedule[]>(() =>
+    getStoredDailySchedules()
+  );
+  const [defaultChatWebhook, setDefaultChatWebhook] = useState<string>(() => {
+    return (typeof window !== 'undefined' ? localStorage.getItem('peppy_daily_report_webhook') : '') || '';
+  });
+  const [dailyAutoDispatchEnabled, setDailyAutoDispatchEnabled] = useState<boolean>(() => {
+    return getStoredDailyAutoDispatch();
+  });
+
+  // Coordination for Webhook Alerts & Shift Report Message Designers
+  const [chatAlertsInitialTab, setChatAlertsInitialTab] = useState<'rules' | 'designer'>('rules');
+  const [dailyReportsInitialTab, setDailyReportsInitialTab] = useState<'schedules' | 'designer' | 'fields'>('schedules');
+  const [dailyReportsInitialTargetId, setDailyReportsInitialTargetId] = useState<string>('default');
+
+  const handleOpenChatAlerts = (initialTab: 'rules' | 'designer' = 'rules') => {
+    setChatAlertsInitialTab(initialTab);
+    setShowChatAlertsModal(true);
+  };
+
+  const handleOpenDailyReports = (
+    initialTab: 'schedules' | 'designer' | 'fields' = 'schedules',
+    targetPersonId: string = 'default'
+  ) => {
+    setDailyReportsInitialTab(initialTab);
+    setDailyReportsInitialTargetId(targetPersonId);
+    setShowDailyReportsModal(true);
+  };
 
   // Google Sheets Cloud Sync state
   const [googleUser, setGoogleUser] = useState<User | null>(null);
@@ -182,12 +232,56 @@ export default function App() {
       }
     });
 
+    // Subscribe to staff daily shift reports schedule in Firestore
+    const unsubDaily = subscribeToDailyReportSchedules((data) => {
+      if (data.schedules && data.schedules.length > 0) {
+        setDailySchedules(data.schedules);
+        saveStoredDailySchedules(data.schedules);
+      } else {
+        // Seed Firestore if empty
+        const initial = getStoredDailySchedules();
+        saveDailyReportSchedules(initial).catch(console.warn);
+      }
+      if (data.defaultWebhookUrl) {
+        setDefaultChatWebhook(data.defaultWebhookUrl);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('peppy_daily_report_webhook', data.defaultWebhookUrl);
+        }
+      }
+      if (data.autoDispatchEnabled !== undefined) {
+        setDailyAutoDispatchEnabled(data.autoDispatchEnabled);
+        saveStoredDailyAutoDispatch(data.autoDispatchEnabled);
+      }
+    });
+
+    // Also fetch from server state as fallback
+    fetch('/api/daily-report-schedules')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.schedules && data.schedules.length > 0) {
+          const stored = getStoredDailySchedules();
+          if (!stored || stored.length === 0) {
+            setDailySchedules(data.schedules);
+            saveStoredDailySchedules(data.schedules);
+          }
+        }
+        if (data?.defaultWebhookUrl) {
+          setDefaultChatWebhook((prev) => prev || data.defaultWebhookUrl);
+        }
+        if (typeof data?.autoDispatchEnabled === 'boolean') {
+          setDailyAutoDispatchEnabled(data.autoDispatchEnabled);
+          saveStoredDailyAutoDispatch(data.autoDispatchEnabled);
+        }
+      })
+      .catch(() => {});
+
     return () => {
       unsubForms();
       unsubActiveId();
       unsubResponses();
       unsubConfig();
       unsubAuth();
+      unsubDaily();
     };
   }, []);
 
@@ -215,6 +309,159 @@ export default function App() {
 
   const activeForm = forms.find((f) => f.id === activeFormId) || forms[0] || null;
   const activeResponses = activeForm ? responses.filter((r) => r.formId === activeForm.id) : [];
+
+  // Guarantee that the form's first field is "Name" with Tanya, Samriddhi, and Shashank
+  useEffect(() => {
+    if (!activeForm) {
+      if (forms.length === 0) {
+        const defaultBlank = createBlankForm('Daily Activity Form');
+        setForms([defaultBlank]);
+        setActiveFormId(defaultBlank.id);
+        saveFormToFirestore(defaultBlank).catch(console.warn);
+      }
+      return;
+    }
+
+    const firstField = activeForm.fields[0];
+    const isFirstFieldName =
+      firstField &&
+      /^name\b/i.test(firstField.label.trim()) &&
+      firstField.options &&
+      firstField.options.includes('Shashank') &&
+      firstField.options.includes('Samriddhi') &&
+      firstField.options.includes('Tanya');
+
+    if (!isFirstFieldName) {
+      const existingNameFieldIdx = activeForm.fields.findIndex(
+        (f) =>
+          /^name\b/i.test(f.label.trim()) ||
+          (f.options && f.options.includes('Shashank'))
+      );
+
+      const updatedFields = [...activeForm.fields];
+      let nameFieldId = `field_${Date.now()}_name`;
+
+      if (existingNameFieldIdx >= 0) {
+        nameFieldId = activeForm.fields[existingNameFieldIdx].id;
+        updatedFields.splice(existingNameFieldIdx, 1);
+      }
+
+      updatedFields.unshift({
+        id: nameFieldId,
+        label: 'Name',
+        type: 'single-choice',
+        required: true,
+        options: ['Tanya', 'Samriddhi', 'Shashank'],
+        helpText: 'Select your name before filling out the remaining fields',
+      });
+
+      const updatedForm: FormDefinition = {
+        ...activeForm,
+        fields: updatedFields,
+        dailyReportPersonFieldId: nameFieldId,
+        updatedAt: new Date().toISOString(),
+      };
+
+      handleUpdateForm(updatedForm);
+    }
+  }, [activeForm?.id, forms.length]);
+
+  const handleUpdateDailySchedules = (
+    updated: PersonDailyReportSchedule[],
+    targetWebhook?: string,
+    autoDispatch?: boolean
+  ) => {
+    setDailySchedules(updated);
+    saveStoredDailySchedules(updated);
+    if (autoDispatch !== undefined) {
+      setDailyAutoDispatchEnabled(autoDispatch);
+      saveStoredDailyAutoDispatch(autoDispatch);
+    }
+    const finalAutoDispatch =
+      autoDispatch !== undefined ? autoDispatch : dailyAutoDispatchEnabled;
+    if (targetWebhook !== undefined) {
+      setDefaultChatWebhook(targetWebhook);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('peppy_daily_report_webhook', targetWebhook);
+      }
+    }
+    const finalWebhook = targetWebhook !== undefined ? targetWebhook : defaultChatWebhook;
+    saveDailyReportSchedules(updated, finalWebhook, finalAutoDispatch).catch(console.warn);
+    fetch('/api/daily-report-schedules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        schedules: updated,
+        defaultWebhookUrl: finalWebhook,
+        autoDispatchEnabled: finalAutoDispatch,
+      }),
+    }).catch(() => {});
+
+    // Also persist with active form so it travels with form data
+    if (activeForm) {
+      const updatedForm: FormDefinition = {
+        ...activeForm,
+        dailyReportSchedules: updated,
+        dailyReportWebhookUrl: finalWebhook || activeForm.dailyReportWebhookUrl,
+        dailyReportAutoDispatchEnabled: finalAutoDispatch,
+        updatedAt: new Date().toISOString(),
+      };
+      saveFormToFirestore(updatedForm).catch(console.warn);
+      setForms((prev) => prev.map((f) => (f.id === updatedForm.id ? updatedForm : f)));
+    }
+  };
+
+  // Periodic background check for daily shift report delivery (every 30 seconds)
+  // CRITICAL: Only dispatches if Automatic Scheduled Dispatch is explicitly ENABLED by the administrator!
+  useEffect(() => {
+    const isAutoEnabled =
+      dailyAutoDispatchEnabled && activeForm?.dailyReportAutoDispatchEnabled !== false;
+    if (!isAutoEnabled) {
+      return; // Do NOT run timer or send automated reports when paused / in manual-only mode!
+    }
+
+    const timer = setInterval(() => {
+      const isCurrentlyEnabled =
+        dailyAutoDispatchEnabled && activeForm?.dailyReportAutoDispatchEnabled !== false;
+      if (!isCurrentlyEnabled) return;
+
+      const now = new Date();
+      dailySchedules.forEach(async (person) => {
+        if (person.optIn && isReportDueNow(person, now) && activeForm) {
+          const todayStr = getTodayDateString(now);
+          const targetWebhook =
+            person.customWebhookUrl?.trim() ||
+            defaultChatWebhook?.trim() ||
+            activeForm.defaultChatWebhookUrl?.trim();
+          if (!targetWebhook) return;
+
+          const res = await sendPersonDailyReport(
+            person,
+            activeForm,
+            responses,
+            targetWebhook,
+            spreadsheetId ? `https://docs.google.com/spreadsheets/d/${spreadsheetId}` : undefined
+          );
+
+          if (res.success) {
+            showToast(`📊 Daily report dispatched to Google Chat for ${person.name}!`);
+            const updated = dailySchedules.map((p) =>
+              p.id === person.id
+                ? {
+                    ...p,
+                    lastReportSentDate: todayStr,
+                    lastReportSentAt: now.toISOString(),
+                    lastReportStatus: 'success' as const,
+                  }
+                : p
+            );
+            handleUpdateDailySchedules(updated, undefined, true);
+          }
+        }
+      });
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [dailySchedules, activeForm, responses, defaultChatWebhook, spreadsheetId, dailyAutoDispatchEnabled]);
 
   // Auto-sync worker: Synchronizes any pending responses into the linked Google Sheet
   useEffect(() => {
@@ -377,6 +624,120 @@ export default function App() {
         .catch((err) => {
           console.warn('Google Chat dispatch error:', err);
         });
+    }
+  };
+
+  // Update / Merge single response in local state and Firestore
+  const handleUpdateResponse = async (
+    responseId: string,
+    updatedAnswers: Record<string, any>,
+    options?: { merge?: boolean }
+  ) => {
+    const existing = responses.find((r) => r.id === responseId);
+    if (!existing) return;
+
+    const mergedAnswers =
+      options?.merge !== false
+        ? { ...existing.answers, ...updatedAnswers }
+        : updatedAnswers;
+
+    const updatedResponse: FormResponse = {
+      ...existing,
+      answers: mergedAnswers,
+    };
+
+    setResponses((prev) => prev.map((r) => (r.id === responseId ? updatedResponse : r)));
+    showToast(
+      options?.merge !== false
+        ? '✅ Response data merged successfully!'
+        : '✅ Response data updated!'
+    );
+
+    try {
+      await saveResponseToFirestore(updatedResponse);
+    } catch (err) {
+      console.warn('Firestore response update error:', err);
+    }
+
+    // If connected to Google Sheets, sync updated responses
+    const targetSheetId = spreadsheetId || linkedSheetConfig?.spreadsheetId;
+    const token =
+      getCachedAccessToken() ||
+      (linkedSheetConfig?.sharedAccessToken &&
+      (!linkedSheetConfig?.tokenExpiresAt || Date.now() < linkedSheetConfig.tokenExpiresAt)
+        ? linkedSheetConfig.sharedAccessToken
+        : null);
+
+    if (token && targetSheetId && activeForm) {
+      const nextResponses = responses.map((r) => (r.id === responseId ? updatedResponse : r));
+      syncAllToSpreadsheet(token, targetSheetId, forms, nextResponses).catch((e) =>
+        console.warn('Google Sheet sync error on response update:', e)
+      );
+    }
+  };
+
+  // Duplicate a record as many times as requested, persisting to Firestore and syncing to Google Sheets
+  const handleDuplicateResponse = async (
+    sourceResponse: FormResponse,
+    count: number,
+    options?: {
+      answersOverride?: Record<string, any>;
+      submittedAtOverride?: string;
+      triggerChatAlerts?: boolean;
+    }
+  ) => {
+    const safeCount = Math.max(1, Math.min(500, Math.floor(count) || 1));
+    const baseTime = options?.submittedAtOverride
+      ? new Date(options.submittedAtOverride).getTime()
+      : Date.now();
+    const validBaseTime = isNaN(baseTime) ? Date.now() : baseTime;
+    const baseAnswers = JSON.parse(
+      JSON.stringify(options?.answersOverride ?? sourceResponse.answers ?? {})
+    );
+
+    const duplicatedCopies: FormResponse[] = [];
+    for (let i = 0; i < safeCount; i++) {
+      const randSuffix = Math.random().toString(36).substring(2, 7);
+      // Stagger by 1ms descending so newest copies stay cleanly ordered at the top
+      const timestampIso = new Date(validBaseTime + (safeCount - 1 - i)).toISOString();
+      duplicatedCopies.push({
+        id: `resp-${Date.now()}-${i}-${randSuffix}`,
+        formId: sourceResponse.formId,
+        submittedAt: timestampIso,
+        answers: JSON.parse(JSON.stringify(baseAnswers)),
+        syncedToSheet: false,
+      });
+    }
+
+    setResponses((prev) => [...duplicatedCopies, ...prev]);
+    soundEffects.playDuckSound();
+    showToast(
+      `✅ Duplicated record ${safeCount} ${safeCount === 1 ? 'time' : 'times'}!`
+    );
+
+    try {
+      await batchSaveResponsesToFirestore(duplicatedCopies);
+    } catch (err) {
+      console.error('Failed to batch save duplicated responses to Firestore:', err);
+      showToast('Saved locally; Firestore sync will retry when online.');
+    }
+
+    if (
+      options?.triggerChatAlerts &&
+      activeForm?.chatNotificationRules &&
+      activeForm.chatNotificationRules.length > 0
+    ) {
+      const activeSheetId = spreadsheetId || linkedSheetConfig?.spreadsheetId;
+      const sheetUrl = activeSheetId
+        ? `https://docs.google.com/spreadsheets/d/${activeSheetId}`
+        : undefined;
+      for (const copy of duplicatedCopies) {
+        try {
+          await dispatchFormSubmissionChatAlerts(activeForm, copy, sheetUrl);
+        } catch (err) {
+          console.warn('Google Chat dispatch warning for duplicated record:', err);
+        }
+      }
     }
   };
 
@@ -640,8 +1001,14 @@ export default function App() {
         onOpenGoogleSync={() => setShowGoogleSyncModal(true)}
         isGoogleConnected={!!googleUser}
         hasSpreadsheetLinked={!!activeSpreadsheetId}
+        activeSpreadsheetId={activeSpreadsheetId}
         onDeleteCurrentForm={() => handleDeleteForm(activeForm.id)}
-        onOpenChatAlerts={() => setShowChatAlertsModal(true)}
+        onOpenChatAlerts={handleOpenChatAlerts}
+        onOpenDailyReports={handleOpenDailyReports}
+        dailySchedules={dailySchedules}
+        onShareFormUrl={handleCopyShareLink}
+        onFetchFromSheets={handleFetchFromSheets}
+        isAutoSyncing={isAutoSyncing}
       />
 
       {/* Cloud Persistence Context Bar */}
@@ -672,67 +1039,15 @@ export default function App() {
                 Google Sheet Not Connected:
               </span>
               <span className="text-slate-600">
-                Connect your Google Sheet to permanently store all form submissions across all devices and incognito mode.
+                Connect your Google Sheet in Admin Options to store all submissions across devices.
               </span>
             </div>
           )}
 
-          <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
-            <button
-              type="button"
-              onClick={handleCopyShareLink}
-              className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium transition-colors cursor-pointer"
-              title="Copy universal URL for this form"
-            >
-              <Share2 className="w-3 h-3 text-slate-500" />
-              <span>Share Form URL</span>
-            </button>
-
-            {activeSpreadsheetId ? (
-              <>
-                <button
-                  type="button"
-                  onClick={handleFetchFromSheets}
-                  disabled={isAutoSyncing}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
-                  title="Fetch and pull latest submissions from Google Sheet"
-                >
-                  <RefreshCw
-                    className={`w-3 h-3 ${isAutoSyncing ? 'animate-spin text-indigo-600' : 'text-slate-500'}`}
-                  />
-                  <span>{isAutoSyncing ? 'Fetching...' : 'Fetch Sheet'}</span>
-                </button>
-
-                <a
-                  href={`https://docs.google.com/spreadsheets/d/${activeSpreadsheetId}/edit`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-medium transition-colors cursor-pointer"
-                  title="Open live Google Sheet in new tab"
-                >
-                  <ExternalLink className="w-3 h-3 text-emerald-600" />
-                  <span>Open Sheet</span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() => setShowGoogleSyncModal(true)}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline cursor-pointer ml-1"
-                >
-                  Manage
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowGoogleSyncModal(true)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-xs font-medium transition-colors cursor-pointer"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Connect Google Sheet</span>
-                <ChevronRight className="w-3 h-3 text-slate-400" />
-              </button>
-            )}
+          <div className="text-[11px] text-slate-500 flex items-center gap-2">
+            <span>Form: <strong className="text-slate-700">{activeForm.title}</strong></span>
+            <span>•</span>
+            <span>{activeResponses.length} response{activeResponses.length === 1 ? '' : 's'} recorded</span>
           </div>
         </div>
       </div>
@@ -744,6 +1059,8 @@ export default function App() {
             form={activeForm}
             responses={responses}
             onGoToFill={() => setActiveTab('fill')}
+            onUpdateForm={handleUpdateForm}
+            onOpenChatAlerts={() => setShowChatAlertsModal(true)}
           />
         )}
 
@@ -775,6 +1092,7 @@ export default function App() {
           <FormFiller
             form={activeForm}
             onSubmitResponse={handleSubmitResponse}
+            onDuplicateResponse={handleDuplicateResponse}
             onViewCharts={() => setActiveTab('charts')}
             existingResponses={activeResponses}
           />
@@ -788,6 +1106,9 @@ export default function App() {
               onDeleteResponse={handleDeleteResponse}
               onClearAllResponses={handleClearAllResponses}
               onGoToFill={() => setActiveTab('fill')}
+              onUpdateResponse={handleUpdateResponse}
+              onDuplicateResponse={handleDuplicateResponse}
+              onUpdateForm={handleUpdateForm}
             />
           ) : (
             <BuildFormLockScreen
@@ -860,7 +1181,7 @@ export default function App() {
         showToast={showToast}
       />
 
-      {/* Google Chat Notification Rules Modal */}
+      {/* Google Chat Notification Rules & Message Designer Modal */}
       {activeForm && (
         <GoogleChatRulesModal
           isOpen={showChatAlertsModal}
@@ -873,6 +1194,37 @@ export default function App() {
               ? `https://docs.google.com/spreadsheets/d/${spreadsheetId || linkedSheetConfig?.spreadsheetId}`
               : undefined
           }
+          initialTab={chatAlertsInitialTab}
+          onOpenDailyReports={() => {
+            setShowChatAlertsModal(false);
+            handleOpenDailyReports('designer', 'default');
+          }}
+        />
+      )}
+
+      {/* Staff Daily Shift Reports Modal */}
+      {activeForm && (
+        <DailyReportManagerModal
+          isOpen={showDailyReportsModal}
+          onClose={() => setShowDailyReportsModal(false)}
+          form={activeForm}
+          onUpdateForm={handleUpdateForm}
+          responses={responses}
+          schedules={dailySchedules}
+          defaultWebhookUrl={defaultChatWebhook || activeForm.defaultChatWebhookUrl || ''}
+          onUpdateSchedules={handleUpdateDailySchedules}
+          showToast={showToast}
+          spreadsheetUrl={
+            spreadsheetId || linkedSheetConfig?.spreadsheetId
+              ? `https://docs.google.com/spreadsheets/d/${spreadsheetId || linkedSheetConfig?.spreadsheetId}`
+              : undefined
+          }
+          initialTab={dailyReportsInitialTab}
+          initialTargetPersonId={dailyReportsInitialTargetId}
+          onOpenMessageDesigner={() => {
+            setShowDailyReportsModal(false);
+            handleOpenChatAlerts('designer');
+          }}
         />
       )}
     </div>
